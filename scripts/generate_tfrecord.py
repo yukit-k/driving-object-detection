@@ -18,48 +18,38 @@ optional arguments:
 
 import os
 import glob
-import pandas as pd
 import io
 import xml.etree.ElementTree as ET
 import argparse
-
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'    # Suppress TensorFlow logging (1)
-import tensorflow.compat.v1 as tf
-from PIL import Image
-from object_detection.utils import dataset_util, label_map_util
 from collections import namedtuple
 
-# Initiate argument parser
-parser = argparse.ArgumentParser(
-    description="Sample TensorFlow XML-to-TFRecord converter")
-parser.add_argument("-x",
-                    "--xml_dir",
-                    help="Path to the folder where the input .xml files are stored.",
-                    type=str)
-parser.add_argument("-l",
-                    "--labels_path",
-                    help="Path to the labels (.pbtxt) file.", type=str)
-parser.add_argument("-o",
-                    "--output_path",
-                    help="Path of output TFRecord (.record) file.", type=str)
-parser.add_argument("-i",
-                    "--image_dir",
-                    help="Path to the folder where the input image files are stored. "
-                         "Defaults to the same directory as XML_DIR.",
-                    type=str, default=None)
-parser.add_argument("-c",
-                    "--csv_path",
-                    help="Path of output .csv file. If none provided, then no file will be "
-                         "written.",
-                    type=str, default=None)
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'    # Suppress TensorFlow logging
+import tensorflow as tf
+import pandas as pd
+from PIL import Image
+from object_detection.utils import dataset_util, label_map_util
 
-args = parser.parse_args()
 
-if args.image_dir is None:
-    args.image_dir = args.xml_dir
-
-label_map = label_map_util.load_labelmap(args.labels_path)
-label_map_dict = label_map_util.get_label_map_dict(label_map)
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Sample TensorFlow XML-to-TFRecord converter")
+    parser.add_argument("-x", "--xml_dir",
+                        help="Path to the folder where the input .xml files are stored.",
+                        type=str, required=True)
+    parser.add_argument("-l", "--labels_path",
+                        help="Path to the labels (.pbtxt) file.",
+                        type=str, required=True)
+    parser.add_argument("-o", "--output_path",
+                        help="Path of output TFRecord (.record) file.",
+                        type=str, required=True)
+    parser.add_argument("-i", "--image_dir",
+                        help="Path to the folder where the input image files are stored. "
+                             "Defaults to the same directory as XML_DIR.",
+                        type=str, default=None)
+    parser.add_argument("-c", "--csv_path",
+                        help="Path of output .csv file. If none provided, then no file will be written.",
+                        type=str, default=None)
+    return parser.parse_args()
 
 
 def xml_to_csv(path):
@@ -75,30 +65,25 @@ def xml_to_csv(path):
     Pandas DataFrame
         The produced dataframe
     """
-
     xml_list = []
     for xml_file in glob.glob(path + '/*.xml'):
         tree = ET.parse(xml_file)
         root = tree.getroot()
         for member in root.findall('object'):
-            value = (root.find('filename').text,
-                     int(root.find('size')[0].text),
-                     int(root.find('size')[1].text),
-                     member[0].text,
-                     int(member[4][0].text),
-                     int(member[4][1].text),
-                     int(member[4][2].text),
-                     int(member[4][3].text)
-                     )
+            bndbox = member.find('bndbox')
+            value = (
+                root.find('filename').text,
+                int(root.find('size').find('width').text),
+                int(root.find('size').find('height').text),
+                member.find('name').text,
+                int(bndbox.find('xmin').text),
+                int(bndbox.find('ymin').text),
+                int(bndbox.find('xmax').text),
+                int(bndbox.find('ymax').text),
+            )
             xml_list.append(value)
-    column_name = ['filename', 'width', 'height',
-                   'class', 'xmin', 'ymin', 'xmax', 'ymax']
-    xml_df = pd.DataFrame(xml_list, columns=column_name)
-    return xml_df
-
-
-def class_text_to_int(row_label):
-    return label_map_dict[row_label]
+    column_name = ['filename', 'width', 'height', 'class', 'xmin', 'ymin', 'xmax', 'ymax']
+    return pd.DataFrame(xml_list, columns=column_name)
 
 
 def split(df, group):
@@ -107,8 +92,8 @@ def split(df, group):
     return [data(filename, gb.get_group(x)) for filename, x in zip(gb.groups.keys(), gb.groups)]
 
 
-def create_tf_example(group, path):
-    with tf.gfile.GFile(os.path.join(path, '{}'.format(group.filename)), 'rb') as fid:
+def create_tf_example(group, path, label_map_dict):
+    with open(os.path.join(path, group.filename), 'rb') as fid:
         encoded_jpg = fid.read()
     encoded_jpg_io = io.BytesIO(encoded_jpg)
     image = Image.open(encoded_jpg_io)
@@ -116,20 +101,16 @@ def create_tf_example(group, path):
 
     filename = group.filename.encode('utf8')
     image_format = b'jpg'
-    xmins = []
-    xmaxs = []
-    ymins = []
-    ymaxs = []
-    classes_text = []
-    classes = []
+    xmins, xmaxs, ymins, ymaxs = [], [], [], []
+    classes_text, classes = [], []
 
-    for index, row in group.object.iterrows():
+    for _, row in group.object.iterrows():
         xmins.append(row['xmin'] / width)
         xmaxs.append(row['xmax'] / width)
         ymins.append(row['ymin'] / height)
         ymaxs.append(row['ymax'] / height)
         classes_text.append(row['class'].encode('utf8'))
-        classes.append(class_text_to_int(row['class']))
+        classes.append(label_map_dict[row['class']])
 
     tf_example = tf.train.Example(features=tf.train.Features(feature={
         'image/height': dataset_util.int64_feature(height),
@@ -148,21 +129,27 @@ def create_tf_example(group, path):
     return tf_example
 
 
-def main(_):
+def main():
+    args = parse_args()
+    if args.image_dir is None:
+        args.image_dir = args.xml_dir
 
-    writer = tf.python_io.TFRecordWriter(args.output_path)
-    path = os.path.join(args.image_dir)
+    label_map = label_map_util.load_labelmap(args.labels_path)
+    label_map_dict = label_map_util.get_label_map_dict(label_map)
+
+    writer = tf.io.TFRecordWriter(args.output_path)
     examples = xml_to_csv(args.xml_dir)
     grouped = split(examples, 'filename')
     for group in grouped:
-        tf_example = create_tf_example(group, path)
+        tf_example = create_tf_example(group, args.image_dir, label_map_dict)
         writer.write(tf_example.SerializeToString())
     writer.close()
     print('Successfully created the TFRecord file: {}'.format(args.output_path))
+
     if args.csv_path is not None:
         examples.to_csv(args.csv_path, index=None)
         print('Successfully created the CSV file: {}'.format(args.csv_path))
 
 
 if __name__ == '__main__':
-    tf.app.run()
+    main()
