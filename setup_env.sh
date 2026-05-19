@@ -1,23 +1,33 @@
 #!/bin/bash
+# Environment setup for TF2 Object Detection training.
+# Tested with TensorFlow 2.x and Python 3.11.
 
 export WS_PATH=/home/workspace/object_detection
 
-conda create -n od-py37 pip python=3.7
+conda create -n od-py311 pip python=3.11
 conda init bash
 source ~/.bashrc
-conda activate od-py37
-pip install --upgrade tensorflow-gpu==1.14
+conda activate od-py311
 
-conda install pillow lxml jupyter matplotlib opencv cython pandas
-cd $WS_PATH/Tensorflow/models/research
+# Install TensorFlow — choose the variant that matches your hardware:
+pip install "tensorflow>=2.15.0"         # GPU (requires matching CUDA/cuDNN)
+# pip install "tensorflow-cpu>=2.15.0"  # CPU-only alternative
+
+# Install supporting libraries
+conda install -y pillow lxml jupyter matplotlib cython pandas
+
+# Install TF Object Detection API from local clone of tensorflow/models
+cd "$WS_PATH/Tensorflow/models/research"
 pip install .
-pip install labelImg
 
-# Some modules required avoid errors
-pip install absl-py gast==0.2.2 pycocotools
+# Annotation tool
+pip install "labelImg>=1.8.6"
 
-# Create training directory - this is deleted everytime you reconnect
+# Additional utilities
+pip install absl-py pycocotools
+
+# Create training log directory
 export LOG_PATH=/home/backups/training
-mkdir $LOG_PATH
+mkdir -p "$LOG_PATH"
 
-cd $WS_PATH/workspace
+cd "$WS_PATH/workspace"
